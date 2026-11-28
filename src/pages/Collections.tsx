@@ -43,7 +43,10 @@ export function Collections() {
   const location = useLocation();
   const initialTab = (location.state as { tab?: Tab } | null)?.tab ?? 'ready';
   const [tab, setTab] = useState<Tab>(initialTab);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Ready-to-collect groups start collapsed; this set holds the ones the
+  // user has opened. Upcoming keeps the opposite default (expanded).
+  const [expandedReady, setExpandedReady] = useState<Set<string>>(new Set());
+  const [collapsedUpcoming, setCollapsedUpcoming] = useState<Set<string>>(new Set());
   const [collecting, setCollecting] = useState<CollectTarget | null>(null);
   const [collector, setCollector] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -83,8 +86,17 @@ export function Collections() {
     return members.find((m) => m.id === id)?.name ?? '—';
   }
 
-  function toggleCollapse(memberId: string) {
-    setCollapsed((prev) => {
+  function toggleReady(memberId: string) {
+    setExpandedReady((prev) => {
+      const next = new Set(prev);
+      if (next.has(memberId)) next.delete(memberId);
+      else next.add(memberId);
+      return next;
+    });
+  }
+
+  function toggleUpcoming(memberId: string) {
+    setCollapsedUpcoming((prev) => {
       const next = new Set(prev);
       if (next.has(memberId)) next.delete(memberId);
       else next.add(memberId);
@@ -133,14 +145,14 @@ export function Collections() {
         ) : (
           readyGroups.map((g) => {
             const total = g.items.reduce((s, i) => s + i.amount, 0);
-            const isCollapsed = collapsed.has(g.memberId);
+            const isCollapsed = !expandedReady.has(g.memberId);
             return (
               <Box key={g.memberId} sx={{ mb: 2 }}>
                 <GroupHeader
                   name={g.name}
                   total={total}
                   collapsed={isCollapsed}
-                  onToggle={() => toggleCollapse(g.memberId)}
+                  onToggle={() => toggleReady(g.memberId)}
                   onCollectAll={() =>
                     setCollecting({
                       ids: g.items.map((i) => i.id),
@@ -201,14 +213,14 @@ export function Collections() {
         ) : (
           upcomingGroups.map((g) => {
             const total = g.items.reduce((s, i) => s + i.amount, 0);
-            const isCollapsed = collapsed.has(g.memberId);
+            const isCollapsed = collapsedUpcoming.has(g.memberId);
             return (
               <Box key={g.memberId} sx={{ mb: 2 }}>
                 <GroupHeader
                   name={g.name}
                   total={total}
                   collapsed={isCollapsed}
-                  onToggle={() => toggleCollapse(g.memberId)}
+                  onToggle={() => toggleUpcoming(g.memberId)}
                 />
                 {!isCollapsed && (
                   <Paper sx={{ borderRadius: 1, overflow: 'hidden' }}>
@@ -331,22 +343,23 @@ function GroupHeader({
         cursor: 'pointer'
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0, flex: 1 }}>
         <Icon
           name="chevronRight"
           fontSize="small"
           sx={{
             color: 'text.secondary',
+            flexShrink: 0,
             transform: collapsed ? 'none' : 'rotate(90deg)',
             transition: 'transform 0.15s'
           }}
         />
-        <Typography fontSize={15} fontWeight={700}>
+        <Typography fontSize={15} fontWeight={700} noWrap sx={{ minWidth: 0 }}>
           {name}
         </Typography>
       </Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Typography sx={monoSx} fontSize={13.5} fontWeight={600} color="text.secondary">
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+        <Typography sx={{ ...monoSx, fontSize: 13.5, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap' }}>
           Total {fmtMoney(total)}
         </Typography>
         {onCollectAll && (
@@ -357,7 +370,7 @@ function GroupHeader({
             }}
             variant="outlined"
             size="small"
-            sx={{ fontSize: 12, px: 1.25 }}
+            sx={{ fontSize: 12, px: 1.25, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 'max-content' }}
           >
             Collect all
           </Button>

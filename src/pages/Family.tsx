@@ -61,50 +61,58 @@ export function Family() {
               width: '100%',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'space-between',
+              gap: 1.5,
               p: 1.75,
               borderRadius: 1,
               mb: 1.25,
               cursor: 'pointer',
               textAlign: 'left',
+              font: 'inherit',
+              color: 'inherit',
               border: '1px solid',
               borderColor: 'divider'
             }}
           >
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Box
-                sx={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: '12px',
-                  bgcolor: 'rgba(201,122,43,0.12)',
-                  color: AMBER,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontFamily: "'Space Grotesk', sans-serif",
-                  fontWeight: 700,
-                  fontSize: 16.5
-                }}
-              >
-                {m.name.charAt(0)}
-              </Box>
-              <Box>
-                <Typography fontSize={15.5} fontWeight={600}>
+            <Box
+              sx={{
+                width: 38,
+                height: 38,
+                flexShrink: 0,
+                borderRadius: '12px',
+                bgcolor: 'rgba(201,122,43,0.12)',
+                color: AMBER,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontFamily: "'Space Grotesk', sans-serif",
+                fontWeight: 700,
+                fontSize: 16.5
+              }}
+            >
+              {m.name.charAt(0)}
+            </Box>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                <Typography
+                  fontSize={15.5}
+                  fontWeight={600}
+                  sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
                   {m.name}
                 </Typography>
-                <Typography fontSize={12.5} color="text.secondary" mt={0.25}>
-                  {m.deposits.length} deposit{m.deposits.length === 1 ? '' : 's'}
-                  {' · '}
-                  {m.interest_day ? `collects on the ${ordinal(m.interest_day)}` : 'collection day not set'}
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
+                  <Typography sx={{ ...monoSx, fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                    {fmtMoney(stats.invested)}
+                  </Typography>
+                  <Icon name="chevronRight" fontSize="small" sx={{ color: 'text.secondary' }} />
+                </Box>
               </Box>
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Typography sx={monoSx} fontSize={15} fontWeight={600}>
-                {fmtMoney(stats.invested)}
+              <Typography fontSize={12.5} color="text.secondary" mt={0.25}>
+                {m.deposits.length} deposit{m.deposits.length === 1 ? '' : 's'}
               </Typography>
-              <Icon name="chevronRight" fontSize="small" sx={{ color: 'text.secondary' }} />
+              <Typography fontSize={12.5} color="text.secondary">
+                {m.interest_day ? `Collects on the ${ordinal(m.interest_day)}` : 'Collection day not set'}
+              </Typography>
             </Box>
           </Paper>
         );
