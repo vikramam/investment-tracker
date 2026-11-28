@@ -15,6 +15,15 @@ export type MarkInterestPreview = {
 };
 
 /**
+ * Members who have deposits but no collection day yet. The bulk action can't
+ * create their missing interest cycles (it needs a day to schedule them), so
+ * the Settings UI blocks the run until every one of these is set.
+ */
+export function membersMissingInterestDay(members: MemberWithDeposits[]): MemberWithDeposits[] {
+  return members.filter((m) => m.deposits.length > 0 && m.interest_day === null);
+}
+
+/**
  * Counts what "Mark Interest Collected Till Date" would do, WITHOUT
  * touching the database. Two sources of work, both reusing existing logic:
  *

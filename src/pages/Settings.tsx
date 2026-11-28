@@ -17,6 +17,7 @@ import { exportAllDataToExcel } from '@/lib/export';
 import {
   computeMarkInterestPreview,
   executeMarkInterestCollected,
+  membersMissingInterestDay,
   type MarkInterestSummary
 } from '@/lib/historicalMigration';
 import { monoSx } from '@/theme';
@@ -45,6 +46,7 @@ export function Settings() {
   }
 
   const preview = computeMarkInterestPreview(members);
+  const missingDay = membersMissingInterestDay(members);
 
   async function handleConfirm() {
     setStep('processing');
@@ -83,9 +85,10 @@ export function Settings() {
           Mark Interest Collected Till Date
         </Typography>
         <Typography fontSize={12} color="text.secondary" mb={1.5}>
-          For historical deposits entered after the fact — marks every interest cycle due up
-          to today as already collected. Safe to run more than once; it never creates
-          duplicates or touches future cycles.
+          For historical deposits entered after the fact — marks every interest payout due on
+          or before today as collected (no collector recorded). Safe to run more than once; it
+          never creates duplicates or touches future cycles. Set each member&apos;s collection
+          day first.
         </Typography>
         <Button variant="contained" onClick={() => setStep('preview')}>
           Run
@@ -103,9 +106,16 @@ export function Settings() {
             <DialogTitle fontSize={16}>Mark Interest Collected Till Date</DialogTitle>
             <DialogContent>
               <Typography fontSize={13} color="text.secondary" mb={2}>
-                The system will create interest/withdrawal records for all pending months up
-                to the current due date.
+                Marks every interest payout due on or before today as collected, and creates any
+                missing cycles. Collector is left blank.
               </Typography>
+
+              {missingDay.length > 0 && (
+                <Alert severity="warning" sx={{ mb: 2 }}>
+                  Set a collection day first for: {missingDay.map((m) => m.name).join(', ')}. Go to
+                  Family → member → Set collection day, then run this again.
+                </Alert>
+              )}
 
               {preview.rows.length === 0 ? (
                 <Typography fontSize={13}>Nothing to do — everything is already up to date.</Typography>
@@ -136,7 +146,11 @@ export function Settings() {
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setStep('closed')}>Cancel</Button>
-              <Button variant="contained" onClick={handleConfirm} disabled={preview.totalRecords === 0}>
+              <Button
+                variant="contained"
+                onClick={handleConfirm}
+                disabled={preview.totalRecords === 0 || missingDay.length > 0}
+              >
                 Confirm
               </Button>
             </DialogActions>
