@@ -79,7 +79,9 @@ export function useFamilyData() {
       // Lazily generate any interest cycles that have come due since we
       // last checked. This runs client-side on load rather than via a
       // scheduled job — see CLAUDE.md for why.
-      const toInsert = assembled.flatMap((m) => m.deposits.flatMap(computeMissingPayouts));
+      const toInsert = assembled.flatMap((m) =>
+        m.deposits.flatMap((d) => computeMissingPayouts(d, m.interest_day))
+      );
       if (toInsert.length > 0) {
         const { error: insertError } = await supabase.from('interest_payouts').insert(toInsert);
         if (insertError) throw insertError;
@@ -149,9 +151,38 @@ export function useFamilyData() {
   }, [load]);
 
   const addMember = useCallback(
-    async (name: string) => {
-      const { error } = await supabase.from('family_members').insert({ name });
+    async (name: string, interestDay: number) => {
+      const { error } = await supabase
+        .from('family_members')
+        .insert({ name, interest_day: interestDay });
       if (error) throw error;
+      await load();
+    },
+    [load]
+  );
+
+  /**
+   * Sets a member's shared interest/withdrawal day. Future unpaid interest
+   * (not yet due) is discarded and regenerated on the new day by load().
+   * Pending rows already due and every collected row are kept untouched.
+   */
+  const setInterestDay = useCallback(
+    async (memberId: string, interestDay: number, depositIds: string[]) => {
+      const { error: dayError } = await supabase
+        .from('family_members')
+        .update({ interest_day: interestDay })
+        .eq('id', memberId);
+      if (dayError) throw dayError;
+
+      if (depositIds.length > 0) {
+        const { error: clearError } = await supabase
+          .from('interest_payouts')
+          .delete()
+          .in('deposit_id', depositIds)
+          .eq('status', 'pending')
+          .gt('due_date', todayISO());
+        if (clearError) throw clearError;
+      }
       await load();
     },
     [load]
@@ -200,14 +231,23 @@ export function useFamilyData() {
     [load]
   );
 
-  const withdrawPrincipal = useCallback(
-    async (depositId: string, amount: number, collectedBy: string) => {
-      const { error } = await supabase.from('withdrawals').insert({
-        deposit_id: depositId,
-        amount,
-        withdrawal_date: todayISO(),
-        collected_by: collectedBy
-      });
+  /**
+   * Withdraws the full outstanding principal of several deposits at once, all
+   * dated today — the member's withdrawal day. The UI only offers this on a
+   * member's shared day; the date here is always today.
+   */
+  const withdrawDeposits = useCallback(
+    async (rows: { depositId: string; amount: number }[], collectedBy: string) => {
+      if (rows.length === 0) return;
+      const today = todayISO();
+      const { error } = await supabase.from('withdrawals').insert(
+        rows.map((r) => ({
+          deposit_id: r.depositId,
+          amount: r.amount,
+          withdrawal_date: today,
+          collected_by: collectedBy
+        }))
+      );
       if (error) throw error;
       await load();
     },
@@ -248,8 +288,9 @@ export function useFamilyData() {
     addMember,
     renameMembers,
     addDeposit,
+    setInterestDay,
     collectPayouts,
-    withdrawPrincipal,
+    withdrawDeposits,
     deleteDeposit
   };
 }

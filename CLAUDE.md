@@ -24,65 +24,74 @@ tempted to import something from MIG Stock directly, don't — copy the
 
 ## The core concept (read this before touching any calculation code)
 
-Each **deposit** is an independent, self-contained "note":
+Each **member** has one **collection day** (`family_members.interest_day`,
+1–31). Every deposit that member makes is a self-contained "note" that
+earns interest on that shared day, and the member's principal can only be
+withdrawn on that same day.
 
-- Has its own principal amount and deposit date.
-- Earns interest = `interest_rate` (currently always 2%, but stored
-  per-deposit, see below) of its **current outstanding principal**, paid
-  out monthly, due the day AFTER the same day-of-month as the deposit date
-  (e.g. deposited 5 May -> due 6 June, 6 July, ...), starting the month
-  after the deposit was made. The +1 day exists because a full month must
-  *fully elapse* before interest is collectible — due 5 June would mean
-  only 30 days, not a complete month, have passed since 5 May. See
-  `src/lib/dates.ts` -> `nextMonthSameDay` (still returns the plain
-  same-day-of-month anniversary) and `src/lib/ledger.ts` ->
-  `computeMissingPayouts` (adds the 1-day offset only on the stored
-  `due_date`, while the internal loop keeps stepping the anniversary chain
-  itself — offsetting before stepping would compound the shift forward by
-  a day every cycle).
-- Keeps paying every month until withdrawn — a `status` flips from
-  `active` to `closed` once its outstanding principal hits zero.
-- **Only full withdrawal is allowed (reversed from v1's original design —
-  see below).** Withdrawing a deposit's principal always withdraws the
-  entire outstanding amount and closes it in the same action; there is no
-  partial-withdrawal amount field in the UI. `submitWithdraw` in
-  `src/pages/MemberDetail.tsx` always passes `outstanding(deposit)` as the
-  amount, never a user-typed value.
+- Each deposit has its own principal and deposit date, and earns
+  `interest_rate` (currently always 2%, stored per-deposit) of its
+  **current outstanding principal** each month.
+- **All of a member's deposits pay interest on the same shared day** each
+  month, regardless of when each deposit was made.
+- **First interest date**: the first shared day at least one full month
+  after the deposit. E.g. shared day 5th: a deposit on 20 Jan first pays on
+  5 Mar (20 Feb is the full-month mark; the next 5th after it is 5 Mar). A
+  deposit on 5 May first pays on 5 Jun. Never partial-month interest. See
+  `src/lib/ledger.ts` -> `firstInterestDate`.
+- **Withdrawal is member-level and only on the shared day.** A member
+  withdraws the full outstanding principal of **all** their active deposits
+  at once, dated that day. Outside that day the Withdraw button is disabled.
+  The withdrawal date is always today (the UI never lets the date be
+  picked), and `submitWithdrawAll` in `src/pages/MemberDetail.tsx` always
+  passes each deposit's full `outstanding(deposit)` — never a user-typed
+  amount. Partial withdrawal is not allowed.
+- **The withdrawal day's interest is still earned in full.** A withdrawal
+  on a payout's due date does not reduce that payout — the interest is
+  computed on the balance *before* that day's withdrawal. (See
+  `outstandingAsOf` below.) So a member with 50,000 + 1,00,000 + 50,000 all
+  withdrawn on the 5th gets 4,000 of interest due that day.
+- Interest is **collectible only once `due_date <= today`** (the Collect
+  button stays disabled until the shared day arrives).
+- A deposit `status` flips from `active` to `closed` once its outstanding
+  principal hits zero (auto-closed in `useFamilyData`).
 
-A family member can have **multiple concurrent deposits**, each running its
-own independent monthly cycle. E.g. someone deposits 1,00,000 in August and
-another 1,00,000 in September — those are two separate deposit rows, each
-paying out on its own day of the month, tracked completely independently.
+A family member can have **multiple concurrent deposits**, all paying on
+the member's shared day. E.g. someone deposits 1,00,000 in August and
+another 1,00,000 in September — both pay on the 5th, but the first only
+starts paying after a full month from its own deposit date.
 
 ### Snapshotting — the rule that keeps the ledger honest
 
 `interest_payouts.amount` is calculated ONCE, at the moment the row is
 generated, using the deposit's outstanding principal **as of that specific
-due date** (i.e. only counting withdrawals dated on or before the due
-date). It is never recalculated afterward. So if a withdrawal happens
-*after* a payout's due date but *before* it's been collected, that pending
-payout keeps its original amount — only the *next* cycle's payout reflects
-the reduced principal. This mirrors MIG Stock's `unit_price_at_sale`
+due date**. It is never recalculated afterward. A payout's amount reflects
+only withdrawals dated **strictly before** its due date (see `outstandingAsOf`
+in `src/lib/ledger.ts`). This mirrors MIG Stock's `unit_price_at_sale`
 snapshot pattern: never let a later edit rewrite an earlier, already-settled
 number.
 
-See `src/lib/ledger.ts` (`computeMissingPayouts`, `outstandingAsOf`) for the
-implementation — it's a pure function, deliberately free of any Supabase
-calls, so the cycle-generation math can be reasoned about (and unit tested)
-in isolation from the data layer.
+Because withdrawals happen on a shared day, a withdrawal on day D never
+reduces the payout due on D (it's counted from D+1 onward). Changing this
+comparison from `<=` to `<` was a deliberate part of the shared-day change —
+don't revert it without asking the owner.
+
+See `src/lib/ledger.ts` (`computeMissingPayouts`, `previewNextPayout`,
+`outstandingAsOf`) for the implementation. These are pure functions,
+deliberately free of any Supabase calls, so the cycle-generation math can be
+reasoned about (and unit tested) in isolation from the data layer.
 
 ### Day-of-month edge case (explicit default — confirm before changing)
 
-If a deposit date is the 29th/30th/31st and a shorter month comes around
-(e.g. deposited on the 31st, next month is February), the underlying
-monthly **anniversary clamps to the last day of that month** (e.g. Feb
-28th) rather than rolling forward into March — this was an explicit
-design default, not requirement-driven — flag it to the owner before
-changing (`src/lib/dates.ts` -> `nextMonthSameDay`). The stored `due_date`
-is then one day after that clamped anniversary (see above), so a deposit
-on the 31st due into February shows a `due_date` of **1 March**, not Feb
-28th or Mar 1st-rolled-forward-from-31 — the clamp and the +1-day
-collectibility offset are independent, applied in that order.
+If a member's collection day is the 29th/30th/31st and a shorter month comes
+around (e.g. day 31, next month is February), that month's shared day
+**clamps to the last day of that month** (e.g. 28 Feb) rather than rolling
+forward into March. This was an explicit default, not requirement-driven —
+flag it to the owner before changing (`src/lib/dates.ts` -> `sharedDayIn`).
+
+The first-interest rule also uses the clamped anniversary: a deposit on 31
+Jan with collection day 31 gets its first full-month mark on 28 Feb and first
+pays on 28 Feb.
 
 ### Break-even analytics (Analytics page)
 
@@ -103,25 +112,26 @@ collectibility offset are independent, applied in that order.
 
 ## Database schema (`supabase/schema.sql`)
 
-- **`family_members`** — id, name, phone, note.
+- **`family_members`** — id, name, phone, note, `interest_day` (smallint
+  1–31, nullable until set). `interest_day` is the member's shared collection
+  and withdrawal day. A member with a null day can't have deposits added or
+  withdrawals made until it's set.
 - **`deposits`** — member_id, `principal_amount` (integer paise), stored
   per-deposit `interest_rate` (always 0.02 today, but per-deposit means a
   future rate change never rewrites an existing deposit's terms —
   same reasoning as MIG Stock's per-type `default_discount`), `deposit_date`,
   `status` (`active`/`closed`, flipped automatically once outstanding
   principal hits zero — see `useFamilyData`'s auto-close logic).
-- **`withdrawals`** — the schema still allows multiple rows per deposit
-  (no DB-level constraint limiting it to one), but the app now only ever
-  inserts a single row per deposit, equal to its full outstanding
-  principal — partial withdrawal was explicitly disallowed after v1 (the
-  owner tried a partial withdrawal and asked for it to be blocked; only
-  full-withdrawal-and-close is offered now). `collected_by` is **any**
-  family member, not locked to the depositor — the family explicitly
-  wanted "one person collects for everyone" support.
-- **`interest_payouts`** — one row per monthly cycle. `amount` is
-  snapshotted (see above). `status` is `pending`/`collected`.
-  `unique (deposit_id, due_date)` prevents ever double-generating the same
-  cycle.
+- **`withdrawals`** — the app only ever inserts withdrawals on a member's
+  shared day, one row per active deposit, equal to its full outstanding
+  principal, all sharing the same `withdrawal_date` for that member. The
+  schema still allows other rows (no DB-level constraint), but the app never
+  creates them. `collected_by` is **any** family member, not locked to the
+  depositor.
+- **`interest_payouts`** — one row per shared-day cycle. `due_date` is the
+  member's shared day (no offset). `amount` is snapshotted (see above).
+  `status` is `pending`/`collected`. `unique (deposit_id, due_date)` prevents
+  ever double-generating the same cycle.
 - **`deposit_balances`** view — a convenience for direct SQL/reporting
   only. The app itself computes outstanding balances client-side from the
   raw ledger tables (same math the view does), so the two can never drift
@@ -141,11 +151,11 @@ the first thing to check — it bit us once already during prototyping
 
 There is **no scheduled job** generating monthly `interest_payouts` rows.
 Instead, `useFamilyData`'s `load()` function runs on every app load /
-refresh: for every active deposit, it walks forward from the last
-generated cycle (or from the deposit date if none exist yet) and inserts
-any cycles that have come due since the last check
-(`computeMissingPayouts` in `src/lib/ledger.ts`). This was a deliberate
-choice over a Vercel Cron job, since:
+refresh: for every member with a collection day set, it walks each active
+deposit forward from its last generated cycle (or from its first interest
+date if none exist yet) and inserts any shared-day cycles that have come due
+since the last check (`computeMissingPayouts` in `src/lib/ledger.ts`). This
+was a deliberate choice over a Vercel Cron job, since:
 
 - The family only needs "next due" to be *visible* when they open the app,
   not proactively notified — no reminders were requested for v1.
@@ -155,6 +165,15 @@ choice over a Vercel Cron job, since:
 If reminders/notifications are ever added, this is the piece that would
 need to move server-side (e.g. a daily Vercel Cron function) so it can run
 even when nobody has the app open.
+
+### Changing a member's collection day
+
+`setInterestDay` in `useFamilyData` updates `family_members.interest_day`,
+then deletes that member's **pending payouts with `due_date` after today**
+(future, unpaid estimates only). It never touches collected rows or pending
+rows already due. `load()` then regenerates the future cycles on the new day,
+starting from the first shared day after the latest kept row. So nothing is
+double-counted or skipped.
 
 ## Auth
 
@@ -206,25 +225,30 @@ Copied directly into `src/theme.ts`:
 ## What's built (v1 — this handoff)
 
 - Full schema in `supabase/schema.sql` (fresh-install, run once in the
-  Supabase SQL editor)
+  Supabase SQL editor). Existing projects use `supabase/migration_member_interest_day.sql`.
 - Real Supabase auth (`src/pages/Login.tsx`) gating the whole app
   (`src/App.tsx`)
 - `useFamilyData` (`src/data/useFamilyData.ts`) — the single data-fetching
   + mutation hook everything else uses. Fetches all four tables, assembles
   the nested `MemberWithDeposits[]` shape, lazily generates due payouts,
-  auto-closes fully-withdrawn deposits, and exposes `addMember`,
-  `addDeposit`, `collectPayout`, `withdrawPrincipal`, `deleteDeposit`.
+  auto-closes fully-withdrawn deposits, and exposes `addMember(name, day)`,
+  `setInterestDay`, `addDeposit`, `collectPayouts`, `withdrawDeposits`,
+  `deleteDeposit`, `renameMembers`.
 - **Dashboard** — greeting header, swipeable "Family overview" slider (an
   "All family" card + one card per member, dot indicators), upcoming
   payouts list.
-- **Family** — list-with-chevron of members (name, deposit count, total
-  invested), "+ Add member" sheet.
-- **Member detail** — summary stat row, "Add deposit" button/sheet, three
-  tabs: **Deposits** (cards with outstanding amount, status, next due,
-  "Withdraw principal" button/sheet, and a trash icon opening a "type
-  delete to confirm" sheet that permanently deletes the deposit plus its
-  withdrawals/payouts — see "What's NOT built yet" #1), **Interest
-  collected** (history), **Principal withdrawn** (history).
+- **Family** — list-with-chevron of members (name, deposit count, collection
+  day, total invested), "+ Add member" sheet, which requires a collection day
+  (1–31).
+- **Member detail** — summary stat row, a collection & withdrawal day card
+  (with a "Change" sheet, or a "Set collection day" prompt if unset), "Add
+  deposit" (shows the first interest date for the chosen deposit date),
+  a member-level "Withdraw principal" button enabled only on the shared day,
+  and three tabs: **Deposits** (cards with outstanding amount, status, next
+  due, and a trash icon opening a "type delete to confirm" sheet that
+  permanently deletes the deposit plus its withdrawals/payouts — see "What's
+  NOT built yet" #1), **Interest collected** (history), **Principal
+  withdrawn** (history).
 - **Collections** — "Interest due" tab: payouts **grouped by family
   member**, each showing every deposit's due amount plus a member total,
   with **Collect only enabled once `due_date <= today`** (otherwise shown
@@ -251,7 +275,7 @@ Copied directly into `src/theme.ts`:
     ago. Important nuance worth understanding before touching this code:
     **`useFamilyData.load()` already auto-generates PENDING payout rows for
     every overdue cycle, every time the app loads** (see "Payout
-    generation" below). So by the time someone opens Settings after
+    generation" above). So by the time someone opens Settings after
     entering historical deposits, those months are NOT "missing" anymore —
     they already exist as `pending` rows. This feature's real job is to
     **bulk-flip existing pending rows to `collected`** (reusing their
@@ -296,24 +320,26 @@ Copied directly into `src/theme.ts`:
    but doesn't subscribe to Supabase Realtime, so if two people have the
    app open at once, one won't see the other's change until they trigger a
    refetch themselves (navigating, or any action that calls `load()`).
-6. **Validation UI polish** — e.g. the withdraw form doesn't yet show an
-   inline error if you type more than the outstanding principal (the hook
-   silently caps it via `Math.min`); same for empty/invalid amounts on Add
-   Deposit. Functionally safe, just not communicative yet.
-7. **No automated tests** — `computeMissingPayouts`/`breakEvenStats`/
-   `computeMarkInterestPreview` are all pure functions and are the
-   highest-value candidates for unit tests, given how much money-math logic
-   lives there.
+6. **Validation UI polish** — e.g. empty/invalid amounts on Add Deposit
+   fail silently rather than showing an inline error. Functionally safe,
+   just not communicative yet.
+7. **No automated tests** — `computeMissingPayouts`/`previewNextPayout`/
+   `breakEvenStats`/`computeMarkInterestPreview` are all pure functions and
+   are the highest-value candidates for unit tests, given how much money-math
+   logic lives there.
 8. **No "who should be the default collector" setting** for historical
    bulk-marked interest — currently always `null` (see "Mark Interest
    Collected Till Date" above). If the owner wants every historical record
    attributed to a specific person, this would need a small UI addition
    (a collector picker in the preview dialog) rather than a data-model
    change.
+9. **Withdrawals are not checked against the member's collection day on the
+   server.** The day check lives in the UI (`isSharedDay` in
+   `src/pages/MemberDetail.tsx`); the database accepts any withdrawal date.
 
 ## Known simplification worth knowing about
 
-`computeMissingPayouts` walks forward one month at a time from the last
+`computeMissingPayouts` walks forward one shared day at a time from the last
 generated cycle and stops as soon as it hits a cycle where
 `outstandingAsOf(deposit, dueDate) <= 0` — i.e. once a deposit's fully
 withdrawn as of a given cycle, no more payouts get generated for it, ever
@@ -332,6 +358,8 @@ npm run dev
 ```
 
 Run `supabase/schema.sql` once against a fresh Supabase project (SQL editor
--> paste -> Run) before first login. You'll need at least one user created
-in Supabase Auth (Authentication -> Users -> Add user) for the shared
-family login — there's no self-serve signup flow.
+-> paste -> Run) before first login. For an **existing** project created
+before the shared-day change, run `supabase/migration_member_interest_day.sql`
+instead. You'll need at least one user created in Supabase Auth
+(Authentication -> Users -> Add user) for the shared family login — there's
+no self-serve signup flow.

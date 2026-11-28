@@ -38,7 +38,7 @@ export function computeMarkInterestPreview(members: MemberWithDeposits[]): MarkI
   members.forEach((m) => {
     let count = 0;
     m.deposits.forEach((d) => {
-      count += computeMissingPayouts(d).length;
+      count += computeMissingPayouts(d, m.interest_day).length;
       count += d.payouts.filter((p) => p.status === 'pending' && p.due_date <= today).length;
     });
     if (count > 0) rows.push({ memberId: m.id, memberName: m.name, recordCount: count });
@@ -86,7 +86,7 @@ export async function executeMarkInterestCollected(
       // (a) safety net: insert any cycle that has literally no row yet,
       // directly as already-collected (no separate calculation — same
       // computeMissingPayouts the normal lazy-load path uses).
-      const missing = computeMissingPayouts(d);
+      const missing = computeMissingPayouts(d, m.interest_day);
       if (missing.length > 0) {
         const rowsToInsert = missing.map((r) => ({
           deposit_id: r.deposit_id,

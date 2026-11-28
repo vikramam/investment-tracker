@@ -11,9 +11,9 @@ import {
 } from '@mui/material';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useFamilyData } from '@/data/useFamilyData';
-import { breakEvenStats, outstanding, previewNextPayout } from '@/lib/ledger';
+import { breakEvenStats, firstInterestDate, outstanding, previewNextPayout } from '@/lib/ledger';
 import { fmtMoney, formatAmountInput, rupeesToPaise, sanitizeAmountInput } from '@/lib/money';
-import { fmtDate, todayISO } from '@/lib/dates';
+import { fmtDate, isSharedDay, ordinal, parseInterestDay, todayISO } from '@/lib/dates';
 import { AMBER_GRADIENT, GREEN, monoSx } from '@/theme';
 import { Icon } from '@/icons/Icon';
 import { EmptyState } from '@/components/EmptyState';
@@ -27,7 +27,7 @@ type Tab = 'deposits' | 'interest' | 'withdrawals';
 export function MemberDetail() {
   const { memberId } = useParams();
   const navigate = useNavigate();
-  const { members, loading, addDeposit, withdrawPrincipal, deleteDeposit } = useFamilyData();
+  const { members, loading, addDeposit, setInterestDay, withdrawDeposits, deleteDeposit } = useFamilyData();
   const member = members.find((m) => m.id === memberId);
 
   const [tab, setTab] = useState<Tab>('deposits');
@@ -36,8 +36,11 @@ export function MemberDetail() {
   const [depositDate, setDepositDate] = useState(todayISO());
   const [saving, setSaving] = useState(false);
 
-  const [withdrawDeposit, setWithdrawDeposit] = useState<DepositWithHistory | null>(null);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [withdrawCollector, setWithdrawCollector] = useState<string | null>(null);
+
+  const [dayEditOpen, setDayEditOpen] = useState(false);
+  const [dayInput, setDayInput] = useState('');
 
   const [deleteTarget, setDeleteTarget] = useState<DepositWithHistory | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -68,9 +71,41 @@ export function MemberDetail() {
     return <EmptyState title="Member not found" subtitle="They may have been removed" />;
   }
 
+  const today = todayISO();
+  const interestDay = member.interest_day;
+  const dayConfigured = interestDay !== null;
+  const isWithdrawDay = interestDay !== null && isSharedDay(today, interestDay);
+  const activeDeposits = member.deposits.filter((d) => outstanding(d) > 0);
+  const principalToWithdraw = activeDeposits.reduce((s, d) => s + outstanding(d), 0);
+  const interestDueToday = member.deposits
+    .flatMap((d) => d.payouts)
+    .filter((p) => p.status === 'pending' && p.due_date === today)
+    .reduce((s, p) => s + p.amount, 0);
+
+  function openDayEdit() {
+    setDayInput(interestDay !== null ? String(interestDay) : '');
+    setDayEditOpen(true);
+  }
+
+  async function submitInterestDay() {
+    const day = parseInterestDay(dayInput);
+    if (day === null) return;
+    setSaving(true);
+    try {
+      await setInterestDay(
+        member!.id,
+        day,
+        member!.deposits.map((d) => d.id)
+      );
+      setDayEditOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function submitDeposit() {
     const paise = rupeesToPaise(depositAmount);
-    if (paise <= 0) return;
+    if (paise <= 0 || interestDay === null) return;
     setSaving(true);
     try {
       await addDeposit(member!.id, paise, depositDate);
@@ -82,17 +117,19 @@ export function MemberDetail() {
     }
   }
 
-  async function submitWithdraw() {
-    if (!withdrawDeposit || !withdrawCollector) return;
-    // Only full withdrawal is allowed — always the deposit's entire
-    // outstanding principal, which closes it. No partial amount.
-    const paise = outstanding(withdrawDeposit);
-    if (paise <= 0) return;
+  /**
+   * Withdraws the full outstanding principal of every active deposit this
+   * member has, all dated today. Only offered on the member's shared day.
+   */
+  async function submitWithdrawAll() {
+    if (!withdrawCollector || !isWithdrawDay) return;
+    const rows = activeDeposits.map((d) => ({ depositId: d.id, amount: outstanding(d) }));
+    if (rows.length === 0) return;
     setSaving(true);
     try {
-      await withdrawPrincipal(withdrawDeposit.id, paise, withdrawCollector);
+      await withdrawDeposits(rows, withdrawCollector);
       setWithdrawCollector(null);
-      setWithdrawDeposit(null);
+      setWithdrawOpen(false);
     } finally {
       setSaving(false);
     }
@@ -133,15 +170,68 @@ export function MemberDetail() {
         <Stat label="Withdrawn" value={fmtMoney(stats.withdrawn)} />
       </Paper>
 
+      {dayConfigured ? (
+        <Paper
+          sx={{ p: 1.75, borderRadius: 1, mb: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}
+        >
+          <Box>
+            <Typography fontSize={11} color="text.secondary">
+              Collection &amp; withdrawal day
+            </Typography>
+            <Typography fontSize={14} fontWeight={600} mt={0.25}>
+              {ordinal(interestDay!)} of every month
+            </Typography>
+          </Box>
+          <Button size="small" onClick={openDayEdit} sx={{ fontSize: 12 }}>
+            Change
+          </Button>
+        </Paper>
+      ) : (
+        <Paper
+          sx={{ p: 1.75, borderRadius: 1, mb: 2, border: '1px solid', borderColor: 'rgba(201,122,43,0.35)' }}
+        >
+          <Typography fontSize={13.5} fontWeight={600}>
+            Collection day not set
+          </Typography>
+          <Typography fontSize={12} color="text.secondary" mt={0.5} mb={1.25}>
+            Set a day to start this member&apos;s interest and withdrawals. Deposits can be added once it&apos;s set.
+          </Typography>
+          <Button fullWidth variant="contained" onClick={openDayEdit}>
+            Set collection day
+          </Button>
+        </Paper>
+      )}
+
       <Button
         fullWidth
         variant="contained"
         startIcon={<Icon name="plus" fontSize="small" />}
         onClick={() => setAddSheetOpen(true)}
-        sx={{ mb: 2 }}
+        disabled={!dayConfigured}
+        sx={{ mb: activeDeposits.length > 0 ? 1.25 : 2 }}
       >
         Add deposit
       </Button>
+
+      {activeDeposits.length > 0 && (
+        <>
+          <Button
+            fullWidth
+            variant="outlined"
+            startIcon={<Icon name="withdraw" fontSize="small" />}
+            onClick={() => setWithdrawOpen(true)}
+            disabled={!isWithdrawDay}
+            sx={{ mb: 0.75, borderColor: 'divider', color: 'text.primary' }}
+          >
+            Withdraw principal
+          </Button>
+          <Typography fontSize={11.5} color="text.secondary" textAlign="center" mb={2}>
+            {isWithdrawDay
+              ? 'Today is the withdrawal day'
+              : `Withdrawals open on the ${ordinal(interestDay ?? 0)} of every month`}
+          </Typography>
+        </>
+      )}
 
       <Box
         sx={{
@@ -174,7 +264,7 @@ export function MemberDetail() {
             <DepositCard
               key={d.id}
               deposit={d}
-              onWithdraw={() => setWithdrawDeposit(d)}
+              interestDay={interestDay}
               onDelete={() => setDeleteTarget(d)}
             />
           ))
@@ -199,36 +289,77 @@ export function MemberDetail() {
           value={depositDate}
           onChange={(e) => setDepositDate(e.target.value)}
           InputLabelProps={{ shrink: true }}
-          sx={{ mb: 2 }}
+          sx={{ mb: depositDate && interestDay !== null ? 1 : 2 }}
         />
+        {depositDate && interestDay !== null && (
+          <Typography fontSize={12} color="text.secondary" mb={2}>
+            First interest on {fmtDate(firstInterestDate(depositDate, interestDay))}, then every{' '}
+            {ordinal(interestDay)} of the month.
+          </Typography>
+        )}
         <Button fullWidth variant="contained" onClick={submitDeposit} disabled={saving}>
           {saving ? 'Saving…' : 'Save deposit'}
         </Button>
       </BottomSheet>
 
-      <BottomSheet
-        open={!!withdrawDeposit}
-        onClose={() => setWithdrawDeposit(null)}
-        title="Withdraw principal"
-      >
-        {withdrawDeposit && (
-          <>
-            <Typography fontSize={12.5} color="text.secondary" mb={0.5}>
-              Only full withdrawal is allowed — this closes the deposit.
-            </Typography>
-            <Typography sx={monoSx} fontSize={20} fontWeight={700} mb={1.75}>
-              {fmtMoney(outstanding(withdrawDeposit))}
-            </Typography>
-            <CollectorPicker
-              members={members}
-              value={withdrawCollector}
-              onChange={setWithdrawCollector}
-            />
-            <Button fullWidth variant="contained" onClick={submitWithdraw} disabled={saving}>
-              {saving ? 'Saving…' : 'Confirm withdrawal'}
-            </Button>
-          </>
-        )}
+      <BottomSheet open={withdrawOpen} onClose={() => setWithdrawOpen(false)} title="Withdraw principal">
+        <Typography fontSize={12.5} color="text.secondary" mb={1.5}>
+          Withdraws the full balance of all {activeDeposits.length} active deposit
+          {activeDeposits.length === 1 ? '' : 's'}, dated today. This closes them.
+        </Typography>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75 }}>
+          <Typography fontSize={13.5} color="text.secondary">
+            Principal
+          </Typography>
+          <Typography sx={monoSx} fontSize={15} fontWeight={600}>
+            {fmtMoney(principalToWithdraw)}
+          </Typography>
+        </Box>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75 }}>
+          <Typography fontSize={13.5} color="text.secondary">
+            Interest due today
+          </Typography>
+          <Typography sx={monoSx} fontSize={15} fontWeight={600}>
+            {fmtMoney(interestDueToday)}
+          </Typography>
+        </Box>
+        <Typography fontSize={11.5} color="text.secondary" mb={1.75}>
+          Interest is collected separately from the Collect tab. It is not affected by this withdrawal.
+        </Typography>
+        <CollectorPicker members={members} value={withdrawCollector} onChange={setWithdrawCollector} />
+        <Button
+          fullWidth
+          variant="contained"
+          onClick={submitWithdrawAll}
+          disabled={saving || !withdrawCollector || !isWithdrawDay}
+        >
+          {saving ? 'Saving…' : 'Confirm withdrawal'}
+        </Button>
+      </BottomSheet>
+
+      <BottomSheet open={dayEditOpen} onClose={() => setDayEditOpen(false)} title="Collection day">
+        <Typography fontSize={12.5} color="text.secondary" mb={1.5}>
+          All of {member.name}&apos;s deposits pay interest on this day each month, and principal can be
+          withdrawn only on this day. Interest already collected is kept. Unpaid interest not yet due is
+          recalculated for the new day.
+        </Typography>
+        <TextField
+          fullWidth
+          label="Day of month (1–31)"
+          inputMode="numeric"
+          value={dayInput}
+          onChange={(e) => setDayInput(e.target.value.replace(/\D/g, '').slice(0, 2))}
+          error={dayInput !== '' && parseInterestDay(dayInput) === null}
+          sx={{ mb: 2 }}
+        />
+        <Button
+          fullWidth
+          variant="contained"
+          onClick={submitInterestDay}
+          disabled={saving || parseInterestDay(dayInput) === null}
+        >
+          {saving ? 'Saving…' : 'Save day'}
+        </Button>
       </BottomSheet>
 
       <BottomSheet open={!!deleteTarget} onClose={closeDeleteSheet} title="Delete deposit">
@@ -294,17 +425,17 @@ function TabChip({ label, active, onClick }: { label: string; active: boolean; o
 
 function DepositCard({
   deposit,
-  onWithdraw,
+  interestDay,
   onDelete
 }: {
   deposit: DepositWithHistory;
-  onWithdraw: () => void;
+  interestDay: number | null;
   onDelete: () => void;
 }) {
   const out = outstanding(deposit);
   const isActive = out > 0;
   const nextDue = deposit.payouts.find((p) => p.status === 'pending');
-  const preview = !nextDue && isActive ? previewNextPayout(deposit) : null;
+  const preview = !nextDue && isActive ? previewNextPayout(deposit, interestDay) : null;
 
   return (
     <Paper sx={{ p: 2, borderRadius: 1, mb: 1.25 }}>
@@ -362,16 +493,6 @@ function DepositCard({
         </Box>
       )}
 
-      {isActive && (
-        <Button
-          fullWidth
-          onClick={onWithdraw}
-          startIcon={<Icon name="withdraw" fontSize="small" />}
-          sx={{ mt: 1.25, border: '1px solid', borderColor: 'divider', color: 'text.primary', fontSize: 12 }}
-        >
-          Withdraw principal
-        </Button>
-      )}
     </Paper>
   );
 }

@@ -3,6 +3,9 @@ export type FamilyMember = {
   name: string;
   phone: string | null;
   note: string | null;
+  /** Shared monthly day (1-31) on which all of this member's interest is due
+   * and their principal can be withdrawn. Null until it's been configured. */
+  interest_day: number | null;
 };
 
 export type DepositStatus = 'active' | 'closed';

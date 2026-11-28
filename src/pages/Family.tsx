@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useFamilyData } from '@/data/useFamilyData';
 import { breakEvenStats } from '@/lib/ledger';
 import { fmtMoney } from '@/lib/money';
+import { ordinal, parseInterestDay } from '@/lib/dates';
 import { AMBER, AMBER_GRADIENT, monoSx } from '@/theme';
 import { Icon } from '@/icons/Icon';
 import { BottomSheet } from '@/components/BottomSheet';
@@ -14,14 +15,18 @@ export function Family() {
   const navigate = useNavigate();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [name, setName] = useState('');
+  const [day, setDay] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const parsedDay = parseInterestDay(day);
+
   async function submit() {
-    if (!name.trim()) return;
+    if (!name.trim() || parsedDay === null) return;
     setSaving(true);
     try {
-      await addMember(name.trim());
+      await addMember(name.trim(), parsedDay);
       setName('');
+      setDay('');
       setSheetOpen(false);
     } finally {
       setSaving(false);
@@ -90,6 +95,8 @@ export function Family() {
                 </Typography>
                 <Typography fontSize={12.5} color="text.secondary" mt={0.25}>
                   {m.deposits.length} deposit{m.deposits.length === 1 ? '' : 's'}
+                  {' · '}
+                  {m.interest_day ? `collects on the ${ordinal(m.interest_day)}` : 'collection day not set'}
                 </Typography>
               </Box>
             </Box>
@@ -110,9 +117,24 @@ export function Family() {
           label="Name"
           value={name}
           onChange={(e) => setName(e.target.value)}
+          sx={{ mb: 1.5 }}
+        />
+        <TextField
+          fullWidth
+          label="Collection day (1–31)"
+          inputMode="numeric"
+          value={day}
+          onChange={(e) => setDay(e.target.value.replace(/\D/g, '').slice(0, 2))}
+          helperText="Every deposit of this member pays interest and allows withdrawal on this day of each month."
+          error={day !== '' && parsedDay === null}
           sx={{ mb: 2 }}
         />
-        <Button fullWidth variant="contained" onClick={submit} disabled={saving}>
+        <Button
+          fullWidth
+          variant="contained"
+          onClick={submit}
+          disabled={saving || !name.trim() || parsedDay === null}
+        >
           {saving ? 'Saving…' : 'Save member'}
         </Button>
       </BottomSheet>

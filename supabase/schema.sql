@@ -7,11 +7,14 @@ create extension if not exists "pgcrypto";
 -- family_members
 -- ---------------------------------------------------------------------------
 create table family_members (
-  id         uuid primary key default gen_random_uuid(),
-  name       text not null,
-  phone      text,
-  note       text,
-  created_at timestamptz not null default now()
+  id           uuid primary key default gen_random_uuid(),
+  name         text not null,
+  phone        text,
+  note         text,
+  -- Shared monthly day (1-31): every deposit of this member pays interest on
+  -- this day, and principal can only be withdrawn on it. Null until set.
+  interest_day smallint check (interest_day between 1 and 31),
+  created_at   timestamptz not null default now()
 );
 
 -- ---------------------------------------------------------------------------
